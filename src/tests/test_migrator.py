@@ -559,3 +559,16 @@ def test_apply_to_version_fake_marks_only_up_to_target():
 
     assert [m.version for m in applied] == [1, 2]
     assert "SELECT 3;" not in conn.commands
+
+
+def test_version_overflow_checked_before_first_statement():
+    conn = _FakeConn([])
+    migrations = [Migration(v, "sum", "SELECT 1") for v in (1, 2**32)]
+    with pytest.raises(MigrationException, match="UInt32"):
+        Migrator(conn).apply_migration(migrations, True)
+    assert not conn.commands
+
+
+def test_down_counts_distinct_versions_after_interrupted_repair():
+    conn = _FakeConn([1, 2, 2])
+    assert Migrator(conn).rollback_migration(_down_scripts(1, 2), steps=2) == [2, 1]

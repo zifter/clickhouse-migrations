@@ -5,6 +5,7 @@ import pytest
 from clickhouse_migrations.clickhouse_cluster import ClickhouseCluster
 from clickhouse_migrations.connection import normalize_db_url
 from clickhouse_migrations.exceptions import MigrationException
+from clickhouse_migrations.migration import MigrationStorage
 from clickhouse_migrations.util import (
     format_table_reference,
     quote_identifier,
@@ -315,3 +316,29 @@ def test_migrate_to_version_with_explicit_migrations_is_rejected(tmp_path):
 
     with pytest.raises(MigrationException, match="mutually exclusive"):
         cluster.migrate("pytest", tmp_path, explicit_migrations=["1"], to_version=1)
+
+
+def test_fake_dry_run_never_connects(tmp_path, monkeypatch):
+    (tmp_path / "001_one.sql").write_text("SELECT 1;")
+    cluster = ClickhouseCluster()
+    connect = MagicMock(side_effect=AssertionError("unexpected connection"))
+    monkeypatch.setattr(cluster, "connection", connect)
+    assert [
+        m.version for m in cluster.migrate("test", tmp_path, dryrun=True, fake=True)
+    ] == [1]
+    connect.assert_not_called()
+
+
+def test_explicit_migration_checks_full_history(tmp_path, monkeypatch):
+    for version in (1, 2, 3):
+        (tmp_path / f"{version:03d}_test.sql").write_text(f"SELECT {version};")
+    cluster = ClickhouseCluster()
+    conn = MagicMock()
+    monkeypatch.setattr(cluster, "connection", lambda _: conn)
+    history = MigrationStorage(tmp_path).migrations()[0]._asdict()
+    conn.__enter__.return_value.query.return_value = [history]
+    selected = cluster.migrate("test", tmp_path, explicit_migrations=["002"])
+    assert [m.version for m in selected] == [2]
+    history["md5"] = "stale"
+    with pytest.raises(MigrationException, match="md5"):
+        cluster.migrate("test", tmp_path, explicit_migrations=["002"])

@@ -32,7 +32,11 @@ from clickhouse_migrations.defaults import (
 )
 from clickhouse_migrations.exceptions import MigrationException
 from clickhouse_migrations.lock import KeeperMapLock, LockHeartbeat, LockHolder
-from clickhouse_migrations.migration import Migration, MigrationStorage
+from clickhouse_migrations.migration import (
+    Migration,
+    MigrationStorage,
+    matches_migration,
+)
 from clickhouse_migrations.migrator import (
     STATUS_APPLIED,
     STATUS_PENDING,
@@ -566,7 +570,15 @@ class ClickhouseCluster:  # pylint: disable=too-many-instance-attributes
             )
 
         storage = MigrationStorage(migration_path)
-        migrations = storage.migrations(explicit_migrations)
+        migrations = storage.migrations()
+        filenames = storage.migration_filenames()
+        selected_versions = None
+        if explicit_migrations:
+            selected_versions = {
+                v
+                for v, name in filenames.items()
+                if matches_migration(name, explicit_migrations)
+            }
 
         return self.apply_migrations(
             db_name,
@@ -583,7 +595,8 @@ class ClickhouseCluster:  # pylint: disable=too-many-instance-attributes
             lock_ttl=lock_ttl,
             variables=variables,
             substitute_env=substitute_env,
-            migration_files=storage.migration_filenames(),
+            migration_files=filenames,
+            selected_versions=selected_versions,
         )
 
     def status(
@@ -801,9 +814,19 @@ class ClickhouseCluster:  # pylint: disable=too-many-instance-attributes
         variables: Optional[Dict[str, str]] = None,
         substitute_env: bool = False,
         migration_files: Optional[Dict[int, str]] = None,
+        selected_versions: Optional[Set[int]] = None,
     ) -> List[Migration]:
         # migration_files (version -> file name) only names files in errors.
         resolved = resolve_variables(variables, substitute_env)
+
+        if dryrun and fake:
+            return self._migrator(None, dryrun, migration_log_format).apply_migration(
+                migrations,
+                multi_statement,
+                fake=True,
+                to_version=to_version,
+                selected_versions=selected_versions,
+            )
 
         if create_db_if_no_exists:
             if cluster_name is None:
@@ -831,6 +854,7 @@ class ClickhouseCluster:  # pylint: disable=too-many-instance-attributes
                     to_version=to_version,
                     variables=resolved,
                     sources=migration_files,
+                    selected_versions=selected_versions,
                 )
 
     def _lock(
