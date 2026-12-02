@@ -227,7 +227,11 @@ Python: `cluster.migrate(db_name="test", migration_path="./migrations", to_versi
 * The md5, missing-migration and unknown-migration checks still cover the whole local set, so a problem above the target is still reported.
 * Works with `--dry-run` and `--fake`; cannot be combined with `--migrations`. `--to` has no environment variable, and is unrelated to `down --to`.
 
+With `migrate --migrations 002`, the history checks cover the whole directory and only pending version 002 is selected for execution. Use `--dry-run --fake` to preview which versions a fake run would record without connecting to ClickHouse.
+
 ### Creating a migration
+
+Migration versions must fit the bookkeeping table’s UInt32 column (0 through 4294967295).
 
 Create the next migration file with the `new` subcommand instead of counting file names by eye:
 

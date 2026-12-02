@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
 from clickhouse_migrations.exceptions import MigrationException
-from clickhouse_migrations.migration import DOWN_SUFFIX
+from clickhouse_migrations.migration import DOWN_SUFFIX, MAX_VERSION
 from clickhouse_migrations.migrator import (
     StatementToken,
     find_unterminated_token,
@@ -358,6 +358,17 @@ def validate_migrations(
                     CHECK_BAD_FILENAME,
                     f"file name does not match {expected} "
                     "(VERSION is an integer, name is not empty)",
+                )
+            )
+
+        elif version > MAX_VERSION:
+            findings.append(
+                Finding(
+                    entry.name,
+                    None,
+                    LEVEL_ERROR,
+                    CHECK_BAD_FILENAME,
+                    f"version {version} is outside the UInt32 range",
                 )
             )
 

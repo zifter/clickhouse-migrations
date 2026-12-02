@@ -7,7 +7,7 @@ from typing import Dict, List, Mapping, Optional, Set, Tuple
 from clickhouse_migrations.connection import Connection
 from clickhouse_migrations.defaults import MIGRATIONS_TABLE, MIGRATIONS_TABLE_ENGINE
 from clickhouse_migrations.exceptions import MigrationException
-from clickhouse_migrations.migration import Migration
+from clickhouse_migrations.migration import Migration, validate_version
 from clickhouse_migrations.substitution import substitute
 from clickhouse_migrations.util import (
     format_table_reference,
@@ -207,52 +207,47 @@ ORDER BY tuple(created_at)"""
                 "use migrations to correct older migrations"
             )
 
-        # create outer join
-        joined_migrations: Dict[Tuple[Migration, Migration]] = {
-            m.version: [m, None] for m in incoming
-        }
-        for m in applied:
-            if m.version in joined_migrations:
-                joined_migrations[m.version][1] = m
-            else:
-                joined_migrations[m.version] = [None, m]
-
-        # md5 of applied function must be equal
-        for version, p in joined_migrations.items():
-            left, right = p
-            if left and right and left.md5 != right.md5:
-                raise MigrationException(
-                    "Migrations md5 is not equal, " f"Migration version is {version}."
-                )
-
-        # all migrations should be known
-        for version, p in joined_migrations.items():
-            left, right = p
-            if not left and right:
+        local = {m.version: m for m in incoming}
+        applied_versions = set()
+        for migration in applied:
+            version = migration.version
+            if version not in local:
                 raise MigrationException(
                     "There is applied migrations, which is not known by current migrations list. "
                     f"Migration version is {version}."
                 )
+            if local[version].md5 != migration.md5:
+                raise MigrationException(
+                    f"Migrations md5 is not equal, Migration version is {version}."
+                )
+            applied_versions.add(version)
 
-        to_apply = [
-            left for left, right in joined_migrations.values() if left and not right
-        ]
+        to_apply = [m for m in incoming if m.version not in applied_versions]
         return sorted(to_apply, key=lambda x: x.version)
 
     def migration_status(
         self, incoming: List[Migration], down_versions: Optional[Set[int]] = None
     ) -> List[StatusRow]:
         return self._build_status(
-            incoming, self._query_applied_meta(), down_versions or set()
+            incoming, self._query_applied_meta(incoming), down_versions or set()
         )
 
-    def _query_applied_meta(self) -> Dict[int, Tuple[str, object]]:
+    def _query_applied_meta(
+        self, incoming: List[Migration]
+    ) -> Dict[int, Tuple[str, object]]:
         rows = self._conn.query(
-            "SELECT version, argMax(md5, created_at) AS md5, "
+            "SELECT version, md5, "
             "max(created_at) AS applied_at "
-            f"FROM {self._table} GROUP BY version ORDER BY version"
+            f"FROM {self._table} GROUP BY version, md5 ORDER BY version, applied_at, md5"
         )
-        return {row["version"]: (row["md5"], row["applied_at"]) for row in rows}
+        expected = {m.version: m.md5 for m in incoming}
+        applied = {}
+        for row in rows:
+            version, md5 = row["version"], row["md5"]
+            # Keep a stale checksum visible until repair has removed every stale row.
+            if version not in applied or md5 != expected.get(version):
+                applied[version] = (md5, row["applied_at"])
+        return applied
 
     @staticmethod
     def _build_status(
@@ -295,21 +290,16 @@ ORDER BY tuple(created_at)"""
 
         return str(migration)
 
-    def apply_migration(
+    def _plan_migrations(
         self,
         migrations: List[Migration],
-        multi_statement: bool,
-        fake: bool = False,
-        to_version: Optional[int] = None,
-        variables: Optional[Mapping[str, str]] = None,
-        sources: Optional[Mapping[int, str]] = None,
+        fake: bool,
+        to_version: Optional[int],
+        selected_versions: Optional[Set[int]],
     ) -> List[Migration]:
-        """Apply the pending ``migrations``.
+        for migration in migrations:
+            validate_version(migration.version)
 
-        ``variables`` enables ``${NAME}`` substitution (None: the scripts run
-        byte for byte). ``sources`` maps a version to its file name for error
-        messages. The md5 and the stored script are always the raw text.
-        """
         if to_version is not None and to_version not in {m.version for m in migrations}:
             raise MigrationException(
                 f"Target version {to_version} is not among the local migrations."
@@ -327,6 +317,33 @@ ORDER BY tuple(created_at)"""
             migrations_to_process = [
                 m for m in migrations_to_process if m.version <= to_version
             ]
+
+        if selected_versions is not None:
+            migrations_to_process = [
+                m for m in migrations_to_process if m.version in selected_versions
+            ]
+
+        return migrations_to_process
+
+    def apply_migration(
+        self,
+        migrations: List[Migration],
+        multi_statement: bool,
+        fake: bool = False,
+        to_version: Optional[int] = None,
+        variables: Optional[Mapping[str, str]] = None,
+        sources: Optional[Mapping[int, str]] = None,
+        selected_versions: Optional[Set[int]] = None,
+    ) -> List[Migration]:
+        """Apply the pending ``migrations``.
+
+        ``variables`` enables ``${NAME}`` substitution (None: the scripts run
+        byte for byte). ``sources`` maps a version to its file name for error
+        messages. The md5 and the stored script are always the raw text.
+        """
+        migrations_to_process = self._plan_migrations(
+            migrations, fake, to_version, selected_versions
+        )
 
         logging.info("Total migrations to apply: %d", len(migrations_to_process))
 
@@ -360,7 +377,7 @@ ORDER BY tuple(created_at)"""
                     self._command(statement, shown)
 
             logging.info("Migration applied, need to update schema version table.")
-            if fake:
+            if fake and not self._dryrun:
                 logging.debug("update schema versions because fake option is enabled")
                 self._conn.command(
                     f"ALTER TABLE {self._table} "
@@ -442,7 +459,7 @@ ORDER BY tuple(created_at)"""
             )
 
     def _rollback_targets(self, steps: int, to_version: Optional[int]) -> List[int]:
-        applied_versions = [m.version for m in self.query_applied_migrations()]
+        applied_versions = sorted({m.version for m in self.query_applied_migrations()})
 
         if to_version is not None:
             targets = [v for v in applied_versions if v > to_version]

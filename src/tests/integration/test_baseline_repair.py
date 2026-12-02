@@ -579,3 +579,17 @@ def test_lock(cluster, select_dir, monkeypatch, capsys, caplog):
 def test_repair_prune_needs_write(cluster, select_dir):
     with pytest.raises(MigrationException, match="prune only works together"):
         cluster.repair("pytest", select_dir, prune=True)
+
+
+def test_repair_recovers_when_new_and_old_rows_coexist(cluster, select_dir):
+    cluster.migrate("pytest", select_dir)
+    _edit(select_dir, "002_two.sql", "SELECT 22;")
+    migration = _local(select_dir)[2]
+    # The state left by an interrupted repair after INSERT and before DELETE.
+    with cluster.connection("pytest") as conn:
+        conn.insert("schema_versions", [migration._asdict()])
+
+    assert _states(cluster, select_dir)[2] == STATUS_MD5_MISMATCH
+    rows = cluster.repair("pytest", select_dir, versions=[2], write=True)
+    assert rows[0].state == STATUS_APPLIED
+    assert cluster.migrate("pytest", select_dir) == []

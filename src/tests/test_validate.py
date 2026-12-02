@@ -6,6 +6,7 @@ import pytest
 
 from clickhouse_migrations.command_line import SUBCOMMANDS, get_context, main
 from clickhouse_migrations.exceptions import MigrationException
+from clickhouse_migrations.migration import MigrationStorage
 from clickhouse_migrations.migrator import (
     Migrator,
     find_unterminated_token,
@@ -463,3 +464,16 @@ def test_main_validate_missing_dir(monkeypatch, capsys, caplog, tmp_path):
     assert capsys.readouterr().out == ""
     assert "Validation failed" in caplog.text
     assert "does not exist" in caplog.text
+
+
+def test_uint32_version_boundary(tmp_path):
+    storage = MigrationStorage(tmp_path)
+    storage.create("maximum", version=2**32 - 1, body="SELECT 1;")
+    assert storage.migrations()[0].version == 2**32 - 1
+    assert not validate_migrations(tmp_path).findings
+    with pytest.raises(MigrationException, match="UInt32"):
+        storage.create("overflow")
+    (tmp_path / "4294967296_overflow.sql").write_text("SELECT 2;")
+    assert validate_exit_code(validate_migrations(tmp_path), strict=False) == 1
+    with pytest.raises(MigrationException, match="UInt32"):
+        storage.migrations()

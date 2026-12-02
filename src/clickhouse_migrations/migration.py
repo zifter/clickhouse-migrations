@@ -34,15 +34,35 @@ def slugify(name: str) -> str:
     return slug
 
 
+MAX_VERSION = 2**32 - 1
+
+
+def validate_version(version: int) -> None:
+    if not 0 <= version <= MAX_VERSION:
+        raise MigrationException(
+            f"Migration version {version} is outside the UInt32 range"
+        )
+
+
+def matches_migration(filename: str, selectors: List[str]) -> bool:
+    path = Path(filename)
+    prefix = filename.split("_")[0]
+    return any(
+        value in selectors for value in (filename, path.stem, prefix, str(int(prefix)))
+    )
+
+
 def _parse_version(filename: str) -> int:
     version_string = filename.split("_")[0]
     try:
-        return int(version_string)
+        version = int(version_string)
     except ValueError as exc:
         raise MigrationException(
             "Migration file name must start with a numeric version "
             f"followed by '_', got: {filename}"
         ) from exc
+    validate_version(version)
+    return version
 
 
 class MigrationStorage:
@@ -138,6 +158,7 @@ class MigrationStorage:
         if version is None:
             version = self.next_version()
 
+        validate_version(version)
         taken = dict(self._existing_files())
         if version in taken:
             raise MigrationException(
@@ -167,7 +188,6 @@ class MigrationStorage:
         seen_versions: Dict[int, str] = {}
 
         for full_path in self.filenames():
-            version_string = full_path.name.split("_")[0]
             version_number = _parse_version(full_path.name)
 
             if version_number in seen_versions:
@@ -187,12 +207,8 @@ class MigrationStorage:
                 ).hexdigest(),
             )
 
-            if (
-                not explicit_migrations
-                or full_path.name in explicit_migrations
-                or full_path.stem in explicit_migrations
-                or version_string in explicit_migrations
-                or str(version_number) in explicit_migrations
+            if not explicit_migrations or matches_migration(
+                full_path.name, explicit_migrations
             ):
                 migrations.append(migration)
 

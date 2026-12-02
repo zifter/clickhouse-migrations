@@ -418,3 +418,20 @@ def test_baseline_without_migrations_prints_a_message(monkeypatch, capsys):
 
     assert code == 0
     assert "No migrations found." in captured.out
+
+
+def test_retry_repair_with_stale_and_current_checksum(monkeypatch):
+    conn = _BookkeepingConn({2: "old"})
+    query = conn.query
+
+    def rows(statement):
+        result = query(statement)
+        if conn.rows[2] == "old":
+            result.append({"version": 2, "md5": "b", "applied_at": APPLIED_AT})
+        return result
+
+    monkeypatch.setattr(conn, "query", rows)
+    migrator = Migrator(conn)
+    assert migrator.repair(LOCAL)[0].state == STATUS_MD5_MISMATCH
+    assert migrator.repair(LOCAL, versions=[2], write=True)[0].state == STATUS_APPLIED
+    assert migrator.repair(LOCAL) == []
