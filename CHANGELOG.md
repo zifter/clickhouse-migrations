@@ -2,10 +2,18 @@
 
 ## [Unreleased]
 
+## [v0.16.4](https://github.com/zifter/clickhouse-migrations/tree/v0.16.4) (2026-12-02)
+
+[Full Changelog](https://github.com/zifter/clickhouse-migrations/compare/v0.16.3...v0.16.4)
+
+**Behaviour changes:**
+
 - `migrate --dry-run --fake` previews history changes without connecting to ClickHouse.
 - Explicit migration selection checks the complete local history before applying selected versions.
 - Interrupted checksum repairs can be retried, and rollback processes each version once.
 - Migration versions outside the UInt32 range are rejected before migration SQL executes.
+
+[Pull request #130](https://github.com/zifter/clickhouse-migrations/pull/130)
 
 ## [v0.16.3](https://github.com/zifter/clickhouse-migrations/tree/v0.16.3) (2026-11-15)
 
